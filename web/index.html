@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Questrade Reports</title>
+    <link rel="stylesheet" href="/styles.css">
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow" id="sourceLabel">Live Questrade report</p>
+        <h1>Questrade Reports</h1>
+      </div>
+      <div class="summary-strip" aria-label="Portfolio summary">
+        <div>
+          <span>Total Exposure</span>
+          <strong id="totalValue">$0.00</strong>
+        </div>
+        <div>
+          <span>Largest Bucket</span>
+          <strong id="largestBucket">-</strong>
+        </div>
+        <div>
+          <span>Currency</span>
+          <strong id="activeCurrency">USD</strong>
+        </div>
+      </div>
+    </header>
+
+    <main class="layout">
+      <aside class="controls" aria-label="Report controls">
+        <fieldset>
+          <legend>Data</legend>
+          <label><input type="radio" name="source" value="live" checked> Live</label>
+          <label><input type="radio" name="source" value="demo"> Demo</label>
+        </fieldset>
+
+        <label class="select-label">
+          Page
+          <select id="report">
+            <option value="delta" selected>Delta Exposure</option>
+            <option value="pnl">P&L</option>
+            <option value="growth">Growth</option>
+            <option value="risk-labels">Risk Labels</option>
+          </select>
+        </label>
+
+        <label class="select-label">
+          Group By
+          <select id="groupBy">
+            <option value="symbol" selected>Symbol</option>
+            <option value="category">Category</option>
+          </select>
+        </label>
+
+        <label class="select-label">
+          Category
+          <select id="category">
+            <option value="industry" selected>Industry</option>
+            <option value="risk_factor">Risk Factor</option>
+          </select>
+        </label>
+
+        <label class="select-label">
+          Symbol Mode
+          <select id="aggregationMode">
+            <option value="underlying" selected>Underlying Symbol</option>
+            <option value="instrument">Instrument</option>
+          </select>
+        </label>
+
+        <label class="check-label">
+          <input type="checkbox" id="includeCash" checked>
+          Include Cash
+        </label>
+
+        <label class="select-label">
+          Currency
+          <select id="currency">
+            <option value="USD" selected>USD</option>
+            <option value="CAD">CAD</option>
+          </select>
+        </label>
+
+        <label class="select-label">
+          Accounts
+          <select id="accounts" multiple size="5"></select>
+        </label>
+      </aside>
+
+      <section class="visual-panel" aria-live="polite">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow" id="chartMode">Exposure</p>
+            <h2 id="chartTitle">Portfolio Exposure</h2>
+          </div>
+          <span id="statusText">Ready</span>
+        </div>
+
+        <div class="chart-wrap">
+          <canvas id="chart" width="920" height="460"></canvas>
+          <div id="legend" class="legend"></div>
+        </div>
+        <div id="warnings" class="warnings"></div>
+      </section>
+
+      <section class="table-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">Details</p>
+            <h2 id="tableTitle">Exposure Rows</h2>
+          </div>
+        </div>
+        <div class="table-scroll">
+          <table>
+            <thead id="tableHead"></thead>
+            <tbody id="tableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+
+    <script src="/app.js" type="module"></script>
+  </body>
+</html>

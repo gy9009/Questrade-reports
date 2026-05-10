@@ -1,0 +1,18 @@
+{
+  "name": "questrade-reports",
+  "version": "0.1.0",
+  "description": "Local-first Questrade portfolio exposure and growth reports.",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "qtr": "./src/cli.mjs"
+  },
+  "scripts": {
+    "demo": "node ./src/cli.mjs demo --report pie --group-by category --category industry --currency USD",
+    "web": "node ./src/webServer.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
