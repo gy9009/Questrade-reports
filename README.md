@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # Questrade Reports
 
 Local-first Questrade portfolio reporting and visualization for account exposure, category breakdowns, and portfolio snapshots.
@@ -278,3 +279,7 @@ When adding new report calculations:
 ## License
 
 Private project. Add a license before distributing or open-sourcing.
+=======
+# Questrade-reports
+A read-only report tool to extract your questrade positions and allow display of delta exposure, PNL and growth trend for better porfolio management
+>>>>>>> d735f55a1315de69d9d4ab78a1335023a131bdd8
