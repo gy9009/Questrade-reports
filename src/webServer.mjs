@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { makeDemoReport } from "./demoReport.mjs";
+import { fetchDemoAccounts, makeDemoReport } from "./demoReport.mjs";
 import { riskLabelCandidates, setRiskLabel } from "./db.mjs";
 import { fetchLiveAccounts, makeLiveReport } from "./liveReport.mjs";
 
@@ -32,7 +32,7 @@ const server = createServer((request, response) => {
   }
 
   if (url.pathname === "/api/accounts") {
-    handleAccountsApi(response);
+    handleAccountsApi(url, response);
     return;
   }
 
@@ -63,10 +63,13 @@ function listen(candidatePort) {
 function handleDemoApi(url, response) {
   try {
     const payload = makeDemoReport({
-      report: url.searchParams.get("report") ?? "pie",
+      report: normalizeReport(url.searchParams.get("report") ?? "delta"),
       groupBy: url.searchParams.get("groupBy") ?? "category",
       categoryDimension: url.searchParams.get("category") ?? "industry",
       currency: url.searchParams.get("currency") ?? "USD",
+      accountNumbers: listParam(url.searchParams.get("accounts")),
+      aggregationMode: url.searchParams.get("aggregationMode") ?? "underlying",
+      includeCash: url.searchParams.get("includeCash") !== "false",
     });
     sendJson(response, 200, payload);
   } catch (error) {
@@ -113,8 +116,12 @@ async function handleRiskLabelsApi(request, response) {
   }
 }
 
-async function handleAccountsApi(response) {
+async function handleAccountsApi(url, response) {
   try {
+    if (url.searchParams.get("source") === "demo") {
+      sendJson(response, 200, { accounts: fetchDemoAccounts() });
+      return;
+    }
     sendJson(response, 200, { accounts: await fetchLiveAccounts() });
   } catch (error) {
     sendJson(response, 400, { error: error.message });

@@ -1,59 +1,53 @@
-import { aggregateExposure } from "./aggregation.mjs";
-import { FxConverter } from "./fx.mjs";
-import { makeSnapshot, stackedGrowth } from "./reports.mjs";
-import { sampleCategories, samplePositions } from "./sampleData.mjs";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 
-const DEFAULT_RATES = {
-  "CAD->USD": 0.73,
-  "USD->CAD": 1.37,
-};
+import { withDatabasePath } from "./db.mjs";
+import { latestSnapshot, snapshotAccounts } from "./db.mjs";
+import { makeStoredReport } from "./liveReport.mjs";
+
+export const DEMO_DB_PATH = join(process.cwd(), "data", "demo-questrade-reports.sqlite");
 
 export function makeDemoReport({
-  report = "pie",
+  report = "delta",
   groupBy = "category",
   categoryDimension = "industry",
   currency = "USD",
+  accountNumbers,
+  aggregationMode = "underlying",
+  includeCash = true,
 } = {}) {
-  const fx = new FxConverter(currency, DEFAULT_RATES);
-  const positions = samplePositions();
-  const categoryBook = sampleCategories();
-
-  if (report === "growth") {
+  if (!existsSync(DEMO_DB_PATH)) {
     return {
+      source: "demo",
       report,
-      points: makeGrowthPoints({ positions, fx, categoryBook, groupBy, categoryDimension }),
+      title: "Demo Report",
+      accounts: [],
+      rows: [],
+      tableRows: [],
+      warnings: [`Demo database not found at ${DEMO_DB_PATH}. Run npm run seed:demo.`],
     };
   }
 
-  return {
-    report: "pie",
-    rows: aggregateExposure({
-      positions,
-      fx,
-      categoryBook,
+  return withDatabasePath(DEMO_DB_PATH, () => ({
+    ...makeStoredReport({
+      report,
       groupBy,
       categoryDimension,
+      currency,
+      accountNumbers,
+      aggregationMode,
+      includeCash,
     }),
-  };
+    source: "demo",
+  }));
 }
 
-function makeGrowthPoints({ positions, fx, categoryBook, groupBy, categoryDimension }) {
-  const current = new Date("2026-05-07T12:00:00.000Z");
-  const earlierPositions = positions.map((position) => ({
-    ...position,
-    marketValue: position.marketValue === undefined ? undefined : position.marketValue * 0.9,
-    underlyingPrice: position.underlyingPrice === undefined ? undefined : position.underlyingPrice * 0.9,
-  }));
-
-  const snapshots = [
-    makeSnapshot({
-      snapshotAt: new Date(current.getTime() - 30 * 24 * 60 * 60 * 1000),
-      positions: earlierPositions,
-      fx,
-      categoryBook,
-    }),
-    makeSnapshot({ snapshotAt: current, positions, fx, categoryBook }),
-  ];
-
-  return stackedGrowth({ snapshots, groupBy, categoryDimension });
+export function fetchDemoAccounts() {
+  if (!existsSync(DEMO_DB_PATH)) {
+    return [];
+  }
+  return withDatabasePath(DEMO_DB_PATH, () => {
+    const snapshot = latestSnapshot();
+    return snapshot ? snapshotAccounts(snapshot.id) : [];
+  });
 }

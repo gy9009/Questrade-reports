@@ -28,12 +28,54 @@ export async function makeLiveReport({
     return makeGrowthReport({ accounts, groupBy, categoryDimension, includeCash, currency: reportCurrency });
   }
 
-  return makeDeltaReport({ accounts, holdings, warnings, groupBy, categoryDimension, includeCash });
+  return makeDeltaReport({ accounts, holdings, warnings, groupBy, categoryDimension, aggregationMode, includeCash });
+}
+
+export function makeStoredReport({
+  report = "delta",
+  groupBy = "category",
+  categoryDimension = "industry",
+  currency,
+  accountNumbers,
+  aggregationMode = "underlying",
+  includeCash = true,
+} = {}) {
+  const snapshot = latestSnapshot();
+  if (!snapshot) {
+    return {
+      source: "stored",
+      report,
+      title: "Stored Report",
+      accounts: [],
+      rows: [],
+      tableRows: [],
+      warnings: ["No stored snapshot found."],
+    };
+  }
+
+  const reportCurrency = currency ?? snapshot.report_currency ?? process.env.REPORT_CURRENCY ?? "USD";
+  const fx = new FxConverter(reportCurrency, envRates());
+  const labels = riskLabelMap();
+  const allAccounts = snapshotAccounts(snapshot.id);
+  const allowed = accountNumbers?.length ? new Set(accountNumbers) : null;
+  const accounts = allowed ? allAccounts.filter((account) => allowed.has(account.number)) : allAccounts;
+  const holdings = snapshotHoldings(snapshot.id)
+    .map((row) => dbHoldingToReportHolding(row, labels, fx))
+    .filter((holding) => !allowed || allowed.has(holding.accountId));
+  const warnings = safeJson(snapshot.data_quality_warnings_json);
+
+  if (report === "pnl") {
+    return makePnlReport({ accounts, holdings, warnings, groupBy, categoryDimension, aggregationMode, includeCash });
+  }
+  if (report === "growth") {
+    return makeGrowthReport({ accounts, groupBy, categoryDimension, includeCash, currency: reportCurrency });
+  }
+  return makeDeltaReport({ accounts, holdings, warnings, groupBy, categoryDimension, aggregationMode, includeCash });
 }
 
 async function factsForToday({ accountNumbers, fx, labels, reportCurrency }) {
   const snapshot = latestSnapshot();
-  if (snapshot?.snapshot_date === localDate(new Date()) && !snapshotNeedsOptionDeltaRefresh(snapshot.id)) {
+  if (snapshot?.snapshot_date === localDate(new Date()) && !snapshotNeedsRefresh(snapshot.id)) {
     const allAccounts = snapshotAccounts(snapshot.id);
     const allowed = accountNumbers?.length ? new Set(accountNumbers) : null;
     return {
@@ -70,10 +112,10 @@ export async function fetchLiveAccounts() {
   }
 }
 
-function makeDeltaReport({ accounts, holdings, warnings, groupBy, categoryDimension, includeCash }) {
+function makeDeltaReport({ accounts, holdings, warnings, groupBy, categoryDimension, aggregationMode, includeCash }) {
   const filtered = includeCash ? holdings : holdings.filter((holding) => holding.securityType !== "cash");
-  const chartRows = groupedMarketRows(filtered, { groupBy, categoryDimension, valueField: "deltaMarketValue" });
-  const tableRows = deltaTableRows(filtered);
+  const chartRows = groupedMarketRows(filtered, { groupBy, categoryDimension, aggregationMode, valueField: "deltaNominal" });
+  const tableRows = deltaTableRows(filtered, { groupBy, categoryDimension, aggregationMode });
 
   return {
     source: "live",
@@ -101,7 +143,7 @@ function makePnlReport({ accounts, holdings, warnings, groupBy, categoryDimensio
     title: "P&L Report",
     accounts,
     rows: chartRows,
-    tableRows: pnlTableRows(filtered),
+    tableRows: pnlTableRows(filtered, { groupBy, categoryDimension, aggregationMode }),
     warnings,
   };
 }
@@ -140,7 +182,8 @@ function makeGrowthReport({ accounts, groupBy, categoryDimension, includeCash, c
     title: "Growth Report",
     accounts,
     points,
-    tableRows: growthSummaryRows(points),
+    tableRows: growthBreakdownRows(points),
+    summaryRows: growthSummaryRows(points),
     warnings: points.length <= 1 ? ["Growth Report needs multiple daily snapshots to show a trend."] : [],
   };
 }
@@ -154,6 +197,17 @@ function groupedMarketRows(holdings, { groupBy, categoryDimension, aggregationMo
     bucket.totalExposureValue += value;
     bucket.totalMarketValue += holding.marketValueReportCurrency ?? 0;
     bucket.sourceAccounts.add(holding.accountId);
+    const componentKey = holding.securityType === "cash"
+      ? holding.symbol
+      : aggregationMode === "instrument"
+        ? holding.instrumentSymbol ?? holding.symbol
+        : holding.underlyingSymbol ?? holding.symbol;
+    const component = getComponent(bucket.components, componentKey);
+    component.value += value;
+    component.marketValue += holding.marketValueReportCurrency ?? 0;
+    component.quantity += holding.quantity ?? 0;
+    component.accounts.add(displayAccount(holding));
+    component.securityTypes.add(holding.securityType);
   }
 
   const total = [...buckets.values()].reduce((sum, bucket) => sum + bucket.totalExposureValue, 0);
@@ -163,42 +217,119 @@ function groupedMarketRows(holdings, { groupBy, categoryDimension, aggregationMo
       label: key,
       reportCurrency: latestSnapshot()?.report_currency ?? process.env.REPORT_CURRENCY ?? "USD",
       totalExposureValue: roundMoney(bucket.totalExposureValue),
+      deltaNominal: roundMoney(bucket.totalExposureValue),
       totalMarketValue: roundMoney(bucket.totalMarketValue),
       percentOfPortfolio: total === 0 ? 0 : roundPercent((bucket.totalExposureValue / total) * 100),
       sourceAccounts: [...bucket.sourceAccounts].sort(),
+      components: [...bucket.components.entries()]
+        .map(([label, component]) => ({
+          label,
+          value: roundMoney(component.value),
+          marketValue: roundMoney(component.marketValue),
+          quantity: roundQuantity(component.quantity),
+          accounts: [...component.accounts].sort(),
+          securityTypes: [...component.securityTypes].sort(),
+        }))
+        .sort((a, b) => Math.abs(b.value) - Math.abs(a.value)),
       warnings: [],
     }))
     .sort((a, b) => Math.abs(b.totalExposureValue) - Math.abs(a.totalExposureValue));
 }
 
-function deltaTableRows(holdings) {
-  const buckets = new Map();
+function deltaTableRows(holdings, { categoryDimension }) {
+  const parentBuckets = new Map();
   for (const holding of holdings) {
-    const key = holding.securityType === "cash" ? holding.symbol : holding.underlyingSymbol ?? holding.symbol;
-    const bucket = getBucket(buckets, key);
-    const equivalentPosition = equivalentPositionFor(holding);
-    bucket.equivalentPosition += equivalentPosition ?? 0;
-    bucket.marketValue += deltaMarketValueFor(holding);
-    bucket.sourceAccounts.add(holding.accountId);
-    bucket.currentPrice = holding.underlyingPrice ?? holding.currentPrice ?? holding.marketPrice ?? bucket.currentPrice;
-    bucket.securityTypes.add(holding.securityType);
+    const parentKey = holding.securityType === "cash" ? holding.symbol : holding.underlyingSymbol ?? holding.symbol;
+    const parent = getBucket(parentBuckets, parentKey);
+    addDeltaBucketHolding(parent, holding, {
+      categoryDimension,
+      symbol: parentKey,
+      instrumentSymbol: "",
+      isParent: true,
+    });
+
+    const childKey = holding.instrumentSymbol ?? holding.symbol;
+    const child = getBucket(parent.childBuckets, childKey);
+    addDeltaBucketHolding(child, holding, {
+      categoryDimension,
+      symbol: parentKey,
+      instrumentSymbol: holding.instrumentSymbol ?? holding.symbol,
+      isParent: false,
+      parentKey,
+    });
   }
 
-  return [...buckets.entries()]
-    .map(([symbol, bucket]) => ({
-      symbol,
-      equivalentPosition: roundQuantity(bucket.equivalentPosition),
-      currentPrice: bucket.currentPrice ?? null,
-      marketValue: roundMoney(bucket.marketValue),
-      sourceAccounts: [...bucket.sourceAccounts].sort(),
-      securityTypes: [...bucket.securityTypes].sort(),
-    }))
-    .sort((a, b) => Math.abs(b.marketValue) - Math.abs(a.marketValue));
+  return [...parentBuckets.entries()]
+    .map(([key, bucket]) => {
+      const row = deltaBucketToRow(key, bucket);
+      row.children = [...bucket.childBuckets.entries()]
+        .map(([childKey, childBucket]) => deltaBucketToRow(childKey, childBucket))
+        .sort(reportRowSort);
+      row.hasChildren = row.children.length > 0;
+      return row;
+    })
+    .sort(reportRowSort);
 }
 
-function pnlTableRows(holdings) {
+function addDeltaBucketHolding(bucket, holding, { categoryDimension, symbol, instrumentSymbol, isParent, parentKey }) {
+  const equivalentPosition = equivalentPositionFor(holding);
+  bucket.equivalentPosition += equivalentPosition ?? 0;
+  bucket.deltaNominal += deltaNominalFor(holding);
+  bucket.sourceAccounts.add(holding.accountId);
+  bucket.displayAccounts.add(displayAccount(holding));
+  bucket.currentPrice = deltaReferencePriceFor(holding) ?? bucket.currentPrice;
+  bucket.priceCurrency = holding.currency ?? bucket.priceCurrency;
+  bucket.securityTypes.add(holding.securityType);
+  bucket.quantity += holding.securityType === "cash" ? 0 : holding.quantity ?? 0;
+  if (holding.securityType === "option" && holding.optionDelta !== undefined && holding.optionDelta !== null) {
+    bucket.deltaValues.push(holding.optionDelta);
+  }
+  bucket.category = reportGroupKey(holding, { groupBy: "category", categoryDimension, aggregationMode: "underlying" });
+  bucket.symbol = symbol;
+  bucket.instrumentSymbol = instrumentSymbol;
+  bucket.isParent = isParent;
+  bucket.parentKey = parentKey;
+}
+
+function deltaBucketToRow(key, bucket) {
+  return {
+    key,
+    category: bucket.category,
+    symbol: bucket.symbol ?? key,
+    instrumentSymbol: bucket.instrumentSymbol,
+    securityType: [...bucket.securityTypes].join(", "),
+    quantity: bucket.isParent ? null : bucket.quantity === 0 ? null : roundQuantity(bucket.quantity),
+    delta: bucket.isParent ? null : bucket.deltaValues.length === 0 ? null : roundQuantity(bucket.deltaValues.reduce((sum, value) => sum + value, 0) / bucket.deltaValues.length),
+    equivalentPosition: roundQuantity(bucket.equivalentPosition),
+    currentPrice: bucket.currentPrice ?? null,
+    priceCurrency: bucket.priceCurrency,
+    deltaNominal: roundMoney(bucket.deltaNominal),
+    marketValue: roundMoney(bucket.deltaNominal),
+    sourceAccounts: [...bucket.displayAccounts].sort(),
+    securityTypes: [...bucket.securityTypes].sort(),
+    isParent: bucket.isParent,
+    parentKey: bucket.parentKey,
+  };
+}
+
+function deltaTableKey(holding, { groupBy, categoryDimension, aggregationMode }) {
+  if (holding.securityType === "cash") {
+    return holding.symbol;
+  }
+  if (groupBy === "symbol") {
+    if (aggregationMode !== "instrument") {
+      return holding.underlyingSymbol ?? holding.symbol;
+    }
+    return holding.instrumentSymbol ?? holding.symbol;
+  }
+  const category = reportGroupKey(holding, { groupBy: "category", categoryDimension, aggregationMode: "underlying" });
+  return `${category}::${holding.instrumentSymbol ?? holding.symbol}`;
+}
+
+function pnlTableRows(holdings, { groupBy, categoryDimension, aggregationMode }) {
   return holdings
     .map((holding) => ({
+      category: reportGroupKey(holding, { groupBy: "category", categoryDimension, aggregationMode }),
       symbol: holding.securityType === "option" ? holding.underlyingSymbol : holding.symbol,
       optionDetails: optionDetails(holding),
       quantity: holding.securityType === "cash" ? null : holding.quantity,
@@ -211,10 +342,11 @@ function pnlTableRows(holdings) {
       openPnl: holding.openPnl ?? null,
       closedPnl: holding.closedPnl ?? null,
       accountId: holding.accountId,
+      accountLabel: displayAccount(holding),
       instrumentSymbol: holding.instrumentSymbol ?? holding.symbol,
       securityType: holding.securityType,
     }))
-    .sort((a, b) => Math.abs(b.marketValue) - Math.abs(a.marketValue));
+    .sort(reportRowSort);
 }
 
 function growthSummaryRows(points) {
@@ -235,6 +367,19 @@ function growthSummaryRows(points) {
   });
 }
 
+function growthBreakdownRows(points) {
+  return points.flatMap((point) => {
+    const total = point.totalMarketValue || 1;
+    return Object.entries(point.series).map(([group, value]) => ({
+      snapshotDate: point.snapshotDate,
+      category: group,
+      symbol: group,
+      marketValue: roundMoney(value),
+      portfolioPercent: roundPercent((value / total) * 100),
+    }));
+  }).sort(reportRowSort);
+}
+
 function reportGroupKey(holding, { groupBy, categoryDimension, aggregationMode }) {
   if (groupBy === "symbol") {
     if (aggregationMode === "instrument") {
@@ -246,7 +391,7 @@ function reportGroupKey(holding, { groupBy, categoryDimension, aggregationMode }
     return holding.riskLabel || "Unlabeled";
   }
   if (groupBy === "category") {
-    return holding.industrySector ?? holding.industryGroup ?? securityLabel(holding) ?? UNCATEGORIZED;
+    return industryCategory(holding) ?? UNCATEGORIZED;
   }
   return holding.underlyingSymbol ?? holding.symbol;
 }
@@ -256,8 +401,8 @@ function growthGroupKey(holding, { groupBy, categoryDimension }) {
 }
 
 function valueForField(holding, valueField) {
-  if (valueField === "deltaMarketValue") {
-    return deltaMarketValueFor(holding);
+  if (valueField === "deltaNominal") {
+    return deltaNominalFor(holding);
   }
   return holding[valueField] ?? 0;
 }
@@ -275,20 +420,26 @@ function equivalentPositionFor(holding) {
   return holding.quantity ?? 0;
 }
 
-function deltaMarketValueFor(holding) {
+function deltaNominalFor(holding) {
   if (holding.securityType === "cash") {
-    return holding.marketValueReportCurrency ?? 0;
-  }
-  if (holding.securityType !== "option") {
     return holding.marketValueReportCurrency ?? 0;
   }
   const equivalentPosition = equivalentPositionFor(holding);
   if (equivalentPosition === null) {
     return 0;
   }
-  const originalValue = equivalentPosition * (holding.underlyingPrice ?? holding.currentPrice ?? holding.marketPrice ?? 0);
-  const conversionRatio = holding.marketValue ? (holding.marketValueReportCurrency ?? holding.marketValue) / holding.marketValue : 1;
-  return originalValue * conversionRatio;
+  const originalValue = equivalentPosition * (deltaReferencePriceFor(holding) ?? 0);
+  return originalValue * (holding.fxRateToReport ?? 1);
+}
+
+function deltaReferencePriceFor(holding) {
+  if (holding.securityType === "cash") {
+    return null;
+  }
+  if (holding.securityType === "option") {
+    return holding.underlyingPrice ?? holding.currentPrice ?? holding.marketPrice ?? null;
+  }
+  return holding.currentPrice ?? holding.marketPrice ?? null;
 }
 
 function deltaWarnings(holdings) {
@@ -302,30 +453,96 @@ function getBucket(buckets, key) {
     buckets.set(key, {
       equivalentPosition: 0,
       marketValue: 0,
+      deltaNominal: 0,
       totalExposureValue: 0,
       totalMarketValue: 0,
       currentPrice: undefined,
+      priceCurrency: undefined,
       sourceAccounts: new Set(),
+      displayAccounts: new Set(),
       securityTypes: new Set(),
+      components: new Map(),
+      childBuckets: new Map(),
+      deltaValues: [],
+      quantity: 0,
     });
   }
   return buckets.get(key);
+}
+
+function getComponent(components, key) {
+  if (!components.has(key)) {
+    components.set(key, {
+      value: 0,
+      marketValue: 0,
+      quantity: 0,
+      accounts: new Set(),
+      securityTypes: new Set(),
+    });
+  }
+  return components.get(key);
+}
+
+function displayAccount(holding) {
+  const name = holding.accountName || holding.accountType || "Account";
+  const last = String(holding.accountId ?? "").slice(-5);
+  return `${name} ${last}`.trim();
+}
+
+function reportRowSort(a, b) {
+  const aCash = isCashLabel(a.symbol) || isCashLabel(a.category);
+  const bCash = isCashLabel(b.symbol) || isCashLabel(b.category);
+  if (aCash !== bCash) {
+    return aCash ? 1 : -1;
+  }
+  const categoryCompare = String(a.category ?? "").localeCompare(String(b.category ?? ""));
+  if (categoryCompare !== 0) {
+    return categoryCompare;
+  }
+  return Math.abs(b.marketValue ?? 0) - Math.abs(a.marketValue ?? 0);
+}
+
+function isCashLabel(value) {
+  return String(value ?? "").toUpperCase().startsWith("CASH");
+}
+
+function formatOptionDate(value) {
+  if (!value) {
+    return "";
+  }
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) {
+    return value;
+  }
+  const day = String(date.getUTCDate()).padStart(2, "0");
+  const month = String(date.getUTCMonth() + 1).padStart(2, "0");
+  const year = date.getUTCFullYear();
+  return `${day}/${month}/${year}`;
 }
 
 function optionDetails(holding) {
   if (holding.securityType !== "option") {
     return "";
   }
-  return [holding.optionExpiry, holding.optionStrike, holding.optionType].filter(Boolean).join(" ");
+  return [formatOptionDate(holding.optionExpiry), holding.optionStrike, holding.optionType].filter(Boolean).join(" ");
 }
 
 function dbHoldingToReportHolding(row, labels = new Map(), fx) {
   const underlyingSymbol = row.underlying_symbol;
+  const accountRaw = safeObjectJson(row.account_raw_json);
+  const raw = safeObjectJson(row.raw_json);
   const marketValueReportCurrency = fx
     ? fx.convert(row.market_value_original, row.currency_original)
     : row.market_value_report_currency;
+  const fxRateToReport = fx
+    ? fx.convert(1, row.currency_original)
+    : row.market_value_original
+      ? row.market_value_report_currency / row.market_value_original
+      : 1;
   return {
     accountId: row.account_id,
+    accountName: row.account_type ?? accountRaw.type ?? accountRaw.clientAccountType,
+    accountType: row.account_type,
     symbol: row.symbol,
     underlyingSymbol,
     instrumentSymbol: row.instrument_symbol,
@@ -337,16 +554,32 @@ function dbHoldingToReportHolding(row, labels = new Map(), fx) {
     marketValue: row.market_value_original,
     currency: row.currency_original,
     marketValueReportCurrency,
+    fxRateToReport,
     openPnl: row.open_pnl,
     closedPnl: row.closed_pnl,
     industrySector: row.industry,
-    riskLabel: labels.get(underlyingSymbol) ?? row.risk_label,
+    riskLabel: labels.get(underlyingSymbol) ?? row.risk_label ?? industryCategory({
+      symbol: underlyingSymbol,
+      description: row.description,
+      securityType: row.security_type,
+      currency: row.currency_original,
+      industrySector: row.industry,
+    }),
     optionType: row.option_type,
     optionExpiry: row.option_expiry,
     optionStrike: row.option_strike,
     contractMultiplier: row.contract_multiplier,
     optionDelta: row.option_delta,
+    underlyingPrice: quotePrice(raw.underlyingQuote),
   };
+}
+
+function safeObjectJson(value) {
+  try {
+    return value ? JSON.parse(value) : {};
+  } catch {
+    return {};
+  }
 }
 
 function localDate(date) {
@@ -392,9 +625,15 @@ async function fetchLiveFacts({ accountNumbers, fx, labels } = {}) {
     quoteWarnings,
   );
   const optionQuotesById = new Map(optionQuotes.map((quote) => [quote.symbolId, quote]));
+  const underlyingSymbols = await safeMarketCall(
+    () => client.getSymbols(optionQuotes.map((quote) => quote.underlyingId)),
+    "Could not fetch underlying symbol metadata for options; option industry categories may be incomplete.",
+    quoteWarnings,
+  );
+  const underlyingSymbolsById = new Map(underlyingSymbols.map((symbol) => [symbol.symbolId, symbol]));
   const underlyingQuotes = await safeMarketCall(
     () => client.getQuotes(optionQuotes.map((quote) => quote.underlyingId)),
-    "Could not fetch underlying quotes for options; option delta market value may be incomplete.",
+    "Could not fetch underlying quotes for options; option delta nominal may be incomplete.",
     quoteWarnings,
   );
   const underlyingQuotesById = new Map(underlyingQuotes.map((quote) => [quote.symbolId, quote]));
@@ -404,6 +643,7 @@ async function fetchLiveFacts({ accountNumbers, fx, labels } = {}) {
       account,
       symbolInfo: symbolsById.get(position.symbolId),
       optionQuote: optionQuotesById.get(position.symbolId),
+      underlyingSymbolInfo: underlyingSymbolsById.get(optionQuotesById.get(position.symbolId)?.underlyingId),
       underlyingQuote: underlyingQuotesById.get(optionQuotesById.get(position.symbolId)?.underlyingId),
       fx,
       labels,
@@ -504,23 +744,30 @@ async function getLiveClient() {
   return cachedClientPromise;
 }
 
-function snapshotNeedsOptionDeltaRefresh(snapshotId) {
+function snapshotNeedsRefresh(snapshotId) {
   const snapshot = latestSnapshot();
   const warnings = safeJson(snapshot?.data_quality_warnings_json);
   if (warnings.some((warning) => warning.includes("Could not fetch option quotes"))) {
     return false;
   }
-  return snapshotHoldings(snapshotId).some((holding) =>
-    holding.security_type === "option" && (holding.option_delta === null || holding.option_delta === undefined),
-  );
+  return snapshotHoldings(snapshotId).some((holding) => {
+    if (holding.security_type !== "option") {
+      return false;
+    }
+    if (holding.option_delta === null || holding.option_delta === undefined) {
+      return true;
+    }
+    return !holding.industry || holding.industry === "Options";
+  });
 }
 
-function normalizePosition({ position, account, symbolInfo = {}, optionQuote = {}, underlyingQuote = {}, fx, labels = new Map() }) {
+function normalizePosition({ position, account, symbolInfo = {}, optionQuote = {}, underlyingSymbolInfo = {}, underlyingQuote = {}, fx, labels = new Map() }) {
   if (position.securityType === "cash") {
     const marketValueReportCurrency = fx ? fx.convert(position.marketValue, position.currency) : position.marketValue;
     return {
       ...position,
       marketValueReportCurrency,
+      fxRateToReport: fx ? fx.convert(1, position.currency) : 1,
       riskLabel: "Cash",
       industrySector: "Cash",
       industryGroup: "Cash",
@@ -538,10 +785,23 @@ function normalizePosition({ position, account, symbolInfo = {}, optionQuote = {
   const currency = symbolInfo.currency ?? inferCurrency(symbol);
   const marketValue = position.currentMarketValue ?? position.marketValue ?? 0;
   const currentPrice = position.currentPrice ?? position.marketPrice ?? 0;
-  const riskLabel = labels.get(underlyingSymbol) ?? "";
   const marketValueReportCurrency = fx ? fx.convert(marketValue, currency) : marketValue;
+  const fxRateToReport = fx ? fx.convert(1, currency) : 1;
   const optionDelta = optionQuote.delta ?? position.optionDelta;
   const underlyingPrice = quotePrice(underlyingQuote);
+  const categorySymbolInfo = securityType === "option" && underlyingSymbolInfo?.symbolId
+    ? underlyingSymbolInfo
+    : symbolInfo;
+  const category = industryCategory({
+    symbol: underlyingSymbol,
+    description: categorySymbolInfo.description ?? symbolInfo.description ?? symbol,
+    securityType,
+    currency,
+    industrySector: humanizeEnum(categorySymbolInfo.industrySector),
+    industryGroup: humanizeEnum(categorySymbolInfo.industryGroup),
+    industrySubGroup: humanizeEnum(categorySymbolInfo.industrySubGroup),
+  });
+  const riskLabel = labels.get(underlyingSymbol) ?? category ?? "";
 
   return {
     accountId: account.number,
@@ -555,6 +815,7 @@ function normalizePosition({ position, account, symbolInfo = {}, optionQuote = {
     currentPrice,
     marketValue,
     marketValueReportCurrency,
+    fxRateToReport,
     currency,
     securityType,
     underlyingSymbol,
@@ -572,14 +833,15 @@ function normalizePosition({ position, account, symbolInfo = {}, optionQuote = {
       rho: optionQuote.rho,
       volatility: optionQuote.volatility,
     },
-    industrySector: humanizeEnum(symbolInfo.industrySector),
-    industryGroup: humanizeEnum(symbolInfo.industryGroup),
+    industrySector: category,
+    industryGroup: humanizeEnum(categorySymbolInfo.industryGroup),
     riskLabel,
     openPnl: position.openPnl,
     closedPnl: position.closedPnl,
     sourcePayload: {
       position,
       optionQuote,
+      underlyingSymbolInfo,
       underlyingQuote,
     },
   };
@@ -681,7 +943,7 @@ function humanizeEnum(value) {
 class LiveCategoryBook {
   categoryFor(position, dimension) {
     if (dimension === "industry") {
-      return position.industrySector ?? position.industryGroup ?? securityLabel(position) ?? UNCATEGORIZED;
+      return industryCategory(position) ?? UNCATEGORIZED;
     }
     if (dimension === "risk_factor") {
       return securityLabel(position) ?? UNCATEGORIZED;
@@ -709,6 +971,79 @@ function securityLabel(position) {
     return "Canadian Listed";
   }
   return position.securityType ? humanizeEnum(position.securityType) : undefined;
+}
+
+function industryCategory(position) {
+  const explicit = position.industrySector ?? position.industryGroup ?? position.industrySubGroup;
+  if (explicit && explicit !== "stock" && explicit !== "Canadian Listed") {
+    return explicit;
+  }
+  const derived = derivedIndustryCategory(position);
+  if (derived) {
+    return derived;
+  }
+  const label = securityLabel(position);
+  return label === "stock" ? "Equity" : label;
+}
+
+function derivedIndustryCategory(position) {
+  if (position.securityType === "cash") {
+    return "Cash";
+  }
+  const symbol = String(position.underlyingSymbol ?? position.symbol ?? "").toUpperCase();
+  const description = String(position.description ?? "").toUpperCase();
+  if (description.includes("BITCOIN") || description.includes("ETHEREUM") || description.includes("CRYPTO")) {
+    return "Crypto";
+  }
+  if (symbol === "CASH.TO" || description.includes("HIGH INTEREST SAVINGS")) {
+    return "Cash Equivalent";
+  }
+  if (description.includes("NASDAQ 100")) {
+    return "Nasdaq 100";
+  }
+  if (description.includes("S&P 500")) {
+    return "S&P 500";
+  }
+  if (description.includes("S&P/TSX") || description.includes("TSX CAPPED COMPOSITE")) {
+    return "Canadian Equity";
+  }
+  if (description.includes("MSCI EAFE")) {
+    return "Developed Markets";
+  }
+  if (description.includes("REIT") || description.includes("REAL ESTATE")) {
+    return "Real Estate";
+  }
+  if (description.includes("CLEAN ENERGY")) {
+    return "Clean Energy";
+  }
+  if (description.includes("CONSUMER DISCRETIONARY")) {
+    return "Consumer Cyclical";
+  }
+  if (description.includes("EMERGING MARKETS")) {
+    return "Emerging Markets";
+  }
+  if (description.includes("SMALL-CAP") || description.includes("SMALL CAP")) {
+    return "Small Cap";
+  }
+  if (description.includes("MID-CAP") || description.includes("MID CAP")) {
+    return "Mid Cap";
+  }
+  if (description.includes("GROWTH ETF")) {
+    return "Growth ETF";
+  }
+  if (description.includes("VALUE ETF")) {
+    return "Value ETF";
+  }
+  if (description.includes("S&P 500") || description.includes("TOTAL MARKET")) {
+    return "Broad Market ETF";
+  }
+  if (description.includes("ETF") || description.includes("FUND") || description.includes("TRUST")) {
+    return "ETF";
+  }
+  if (symbol.endsWith(".TO") || position.currency === "CAD") {
+    return "Canadian Listed";
+  }
+  return undefined;
 }
 
 function quotePrice(quote = {}) {

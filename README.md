@@ -113,7 +113,7 @@ The dashboard includes:
 - `Live` / `Demo` data source
 - `Delta Exposure` / `P&L` / `Growth` / `Risk Labels` pages
 - `Symbol` / `Category` grouping
-- `Industry` / `Risk Factor` category dimension
+- `Industry` / `Risk Label` category dimension
 - `Instrument` / `Underlying Symbol` aggregation mode
 - `USD` / `CAD` report currency
 - Include/exclude cash toggle
@@ -124,13 +124,15 @@ The dashboard includes:
 Run the demo report in the terminal:
 
 ```bash
+npm run seed:demo
 npm run demo
 ```
 
 Equivalent command:
 
 ```bash
-node src/cli.mjs demo --report pie --group-by category --category industry --currency USD
+node src/seedDemoDatabase.mjs
+node src/cli.mjs demo --report delta --group-by category --category industry --currency USD
 ```
 
 Run a growth demo:
@@ -138,6 +140,8 @@ Run a growth demo:
 ```bash
 node src/cli.mjs demo --report growth --group-by category --category industry --currency USD
 ```
+
+The demo seed writes `data/demo-questrade-reports.sqlite`. It contains sanitized Margin, TFSA, and RRSP accounts plus stock, option, ETF, and cash positions shaped after the app's target reporting workflows.
 
 Test your Questrade account connection:
 
@@ -153,16 +157,18 @@ The local web server exposes these endpoints:
 
 ```text
 GET /api/accounts
-GET /api/live?report=pie&groupBy=category&category=industry&currency=USD
-GET /api/demo?report=pie&groupBy=category&category=industry&currency=USD
+GET /api/live?report=delta&groupBy=category&category=industry&currency=USD
+GET /api/demo?report=delta&groupBy=category&category=industry&currency=USD
 ```
 
 Supported query parameters:
 
-- `report`: `pie` or `growth`
+- `report`: `delta`, `pnl`, or `growth`
 - `groupBy`: `symbol` or `category`
 - `category`: `industry` or `risk_factor`
 - `currency`: `USD` or `CAD`
+- `aggregationMode`: `underlying` or `instrument`
+- `includeCash`: `true` or `false`
 - `accounts`: comma-separated Questrade account numbers for live reports
 
 ## Project Structure
@@ -173,13 +179,14 @@ Supported query parameters:
 |   |-- aggregation.mjs      # Exposure aggregation, option handling, rounding
 |   |-- categories.mjs       # Category matching and symbol normalization helpers
 |   |-- cli.mjs              # Terminal entry point
-|   |-- demoReport.mjs       # Demo report builder using sample data
+|   |-- demoReport.mjs       # Demo report builder backed by demo SQLite data
 |   |-- env.mjs              # .env loading and refresh-token update helpers
 |   |-- fx.mjs               # Simple report-currency converter
 |   |-- liveReport.mjs       # Live Questrade report builder
 |   |-- questradeClient.mjs  # Questrade OAuth/API client
 |   |-- reports.mjs          # Snapshot and growth report utilities
-|   `-- sampleData.mjs       # Demo positions and category rules
+|   |-- sampleData.mjs       # Legacy small sample positions and category rules
+|   `-- seedDemoDatabase.mjs # Builds the local demo SQLite database
 |-- web/
 |   |-- app.js               # Browser UI logic and canvas charts
 |   |-- index.html           # Web dashboard markup

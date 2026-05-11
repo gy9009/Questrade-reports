@@ -3,19 +3,31 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 const DEFAULT_DB_PATH = join(process.cwd(), "data", "questrade-reports.sqlite");
-let database;
+let activeDbPath;
+const databases = new Map();
 
 export function getDb() {
-  if (database) {
-    return database;
+  const dbPath = activeDbPath ?? process.env.SQLITE_PATH ?? DEFAULT_DB_PATH;
+  if (databases.has(dbPath)) {
+    return databases.get(dbPath);
   }
 
-  const dbPath = process.env.SQLITE_PATH ?? DEFAULT_DB_PATH;
   mkdirSync(dirname(dbPath), { recursive: true });
-  database = new DatabaseSync(dbPath);
+  const database = new DatabaseSync(dbPath);
   database.exec("PRAGMA foreign_keys = ON");
   migrate(database);
+  databases.set(dbPath, database);
   return database;
+}
+
+export function withDatabasePath(dbPath, fn) {
+  const previous = activeDbPath;
+  activeDbPath = dbPath;
+  try {
+    return fn();
+  } finally {
+    activeDbPath = previous;
+  }
 }
 
 export function upsertDailySnapshot({
@@ -129,7 +141,12 @@ export function latestSnapshot() {
 }
 
 export function snapshotHoldings(snapshotId) {
-  return getDb().prepare("SELECT * FROM snapshot_holdings WHERE snapshot_id = ?").all(snapshotId);
+  return getDb().prepare(`
+    SELECT snapshot_holdings.*, accounts.type AS account_type, accounts.raw_json AS account_raw_json
+    FROM snapshot_holdings
+    LEFT JOIN accounts ON accounts.id = snapshot_holdings.account_id
+    WHERE snapshot_holdings.snapshot_id = ?
+  `).all(snapshotId);
 }
 
 export function snapshotAccounts(snapshotId) {
@@ -183,6 +200,10 @@ export function riskLabelMap() {
 
 export function setRiskLabel({ underlyingSymbol, riskLabel, notes = "" }) {
   const now = new Date().toISOString();
+  if (!String(riskLabel ?? "").trim()) {
+    getDb().prepare("DELETE FROM risk_labels WHERE underlying_symbol = ?").run(underlyingSymbol);
+    return;
+  }
   getDb().prepare(`
     INSERT INTO risk_labels (underlying_symbol, risk_label, notes, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?)
@@ -190,7 +211,7 @@ export function setRiskLabel({ underlyingSymbol, riskLabel, notes = "" }) {
       risk_label = excluded.risk_label,
       notes = excluded.notes,
       updated_at = excluded.updated_at
-  `).run(underlyingSymbol, riskLabel, notes, now, now);
+  `).run(underlyingSymbol, riskLabel.trim(), notes, now, now);
 }
 
 export function riskLabelCandidates() {
@@ -217,13 +238,14 @@ export function riskLabelCandidates() {
     }
     const key = row.underlying_symbol || row.symbol;
     if (!groups.has(key)) {
+      const storedIndustry = usableStoredIndustry(row.industry);
       groups.set(key, {
         underlyingSymbol: key,
         symbol: key,
         description: row.description ?? "",
         securityTypes: new Set(),
         accounts: new Set(),
-        industry: row.industry ?? "",
+        industry: storedIndustry ?? derivedIndustryCategory(row) ?? "",
       });
     }
     const group = groups.get(key);
@@ -232,8 +254,9 @@ export function riskLabelCandidates() {
     if (!group.description && row.description) {
       group.description = row.description;
     }
-    if (!group.industry && row.industry) {
-      group.industry = row.industry;
+    const industry = usableStoredIndustry(row.industry) ?? derivedIndustryCategory(row);
+    if (!group.industry && industry) {
+      group.industry = industry;
     }
   }
 
@@ -241,9 +264,77 @@ export function riskLabelCandidates() {
     ...group,
     securityTypes: [...group.securityTypes].sort(),
     accounts: [...group.accounts].sort(),
-    riskLabel: labels.get(group.underlyingSymbol) ?? "",
+    riskLabel: labels.get(group.underlyingSymbol) ?? group.industry ?? "",
     notes: "",
   })).sort((a, b) => a.underlyingSymbol.localeCompare(b.underlyingSymbol));
+}
+
+function usableStoredIndustry(value) {
+  if (!value || value === "stock" || value === "Canadian Listed") {
+    return undefined;
+  }
+  return value;
+}
+
+function derivedIndustryCategory(row) {
+  if (row.security_type === "cash") {
+    return "Cash";
+  }
+  const symbol = String(row.underlying_symbol ?? row.symbol ?? "").toUpperCase();
+  const description = String(row.description ?? "").toUpperCase();
+  const currency = String(row.currency_original ?? "").toUpperCase();
+  if (description.includes("BITCOIN") || description.includes("ETHEREUM") || description.includes("CRYPTO")) {
+    return "Crypto";
+  }
+  if (symbol === "CASH.TO" || description.includes("HIGH INTEREST SAVINGS")) {
+    return "Cash Equivalent";
+  }
+  if (description.includes("NASDAQ 100")) {
+    return "Nasdaq 100";
+  }
+  if (description.includes("S&P 500")) {
+    return "S&P 500";
+  }
+  if (description.includes("S&P/TSX") || description.includes("TSX CAPPED COMPOSITE")) {
+    return "Canadian Equity";
+  }
+  if (description.includes("MSCI EAFE")) {
+    return "Developed Markets";
+  }
+  if (description.includes("REIT") || description.includes("REAL ESTATE")) {
+    return "Real Estate";
+  }
+  if (description.includes("CLEAN ENERGY")) {
+    return "Clean Energy";
+  }
+  if (description.includes("CONSUMER DISCRETIONARY")) {
+    return "Consumer Cyclical";
+  }
+  if (description.includes("EMERGING MARKETS")) {
+    return "Emerging Markets";
+  }
+  if (description.includes("SMALL-CAP") || description.includes("SMALL CAP")) {
+    return "Small Cap";
+  }
+  if (description.includes("MID-CAP") || description.includes("MID CAP")) {
+    return "Mid Cap";
+  }
+  if (description.includes("GROWTH ETF")) {
+    return "Growth ETF";
+  }
+  if (description.includes("VALUE ETF")) {
+    return "Value ETF";
+  }
+  if (description.includes("S&P 500") || description.includes("TOTAL MARKET")) {
+    return "Broad Market ETF";
+  }
+  if (description.includes("ETF") || description.includes("FUND") || description.includes("TRUST")) {
+    return "ETF";
+  }
+  if (symbol.endsWith(".TO") || currency === "CAD") {
+    return "Canadian Listed";
+  }
+  return undefined;
 }
 
 function insertAccountSnapshots(db, snapshotId, accounts, holdings, reportCurrency) {

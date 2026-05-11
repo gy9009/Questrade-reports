@@ -58,7 +58,7 @@
           Category
           <select id="category">
             <option value="industry" selected>Industry</option>
-            <option value="risk_factor">Risk Factor</option>
+            <option value="risk_factor">Risk Label</option>
           </select>
         </label>
 
@@ -99,8 +99,9 @@
         </div>
 
         <div class="chart-wrap">
-          <canvas id="chart" width="920" height="460"></canvas>
-          <div id="legend" class="legend"></div>
+          <div id="chart" class="chart-surface"></div>
+          <svg id="chartLinks" class="chart-links" aria-hidden="true"></svg>
+          <div id="legend" class="legend smart-legend"></div>
         </div>
         <div id="warnings" class="warnings"></div>
       </section>
@@ -113,6 +114,20 @@
           </div>
         </div>
         <div class="table-scroll">
+          <div class="table-tools">
+            <label>
+              Filter
+              <input id="tableFilter" type="search" placeholder="Symbol, category, account">
+            </label>
+            <label>
+              Sort
+              <select id="tableSort">
+                <option value="category">Category</option>
+                <option value="marketValue">Value</option>
+                <option value="symbol">Symbol</option>
+              </select>
+            </label>
+          </div>
           <table>
             <thead id="tableHead"></thead>
             <tbody id="tableBody"></tbody>
@@ -121,6 +136,7 @@
       </section>
     </main>
 
+    <script src="/vendor/echarts.min.js"></script>
     <script src="/app.js" type="module"></script>
   </body>
 </html>

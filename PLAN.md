@@ -250,7 +250,7 @@ Primary aggregation grain:
 Primary graph:
 
 - Pie chart.
-- Slice size is based on Delta Exposure View `Market Value`, which is `Equivalent Position * Current Price`, converted into selected report currency.
+- Slice size is based on Delta Exposure View `Delta Nominal`, which is `Equivalent Position * Current Price`, converted into selected report currency.
 - Pie grouping options:
   - `Symbol`: slice by underlying symbol.
   - `Industry`: slice by industry label from Questrade symbol metadata or local category rules.
@@ -269,7 +269,7 @@ Core columns:
 Symbol
 Equivalent Position
 Current Price
-Market Value
+Delta Nominal
 ```
 
 Column definitions:
@@ -283,7 +283,7 @@ Column definitions:
   - Standard equity option multiplier defaults to `100`.
   - Signed quantities should be preserved, so short positions and negative deltas reduce or invert exposure.
 - `Current Price`: current price of the underlying symbol, not the option premium.
-- `Market Value`: `Equivalent Position * Current Price`.
+- `Delta Nominal`: `Equivalent Position * Current Price`.
 
 Example:
 
@@ -295,14 +295,14 @@ Equivalent Position = 100
 Equivalent Position = 5 * 100 * 0.40 = 200
 
 Total AAPL Equivalent Position = 300
-Market Value = 300 * AAPL current price
+Delta Nominal = 300 * AAPL current price
 ```
 
 Important distinctions:
 
 - This view shows delta-adjusted exposure, not liquidation value.
 - Option premium market value should be preserved as supporting detail, but it is not the main exposure value.
-- `Market Value` in this view is delta-adjusted underlying notional exposure.
+- `Delta Nominal` in this view is delta-adjusted underlying notional exposure.
 - Cash may be shown separately as cash exposure but should not be confused with equity delta exposure.
 
 Required filters:

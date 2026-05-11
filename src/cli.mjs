@@ -20,7 +20,7 @@ export async function main(argv = process.argv.slice(2)) {
 
 function demo(options) {
   const report = makeDemoReport({
-    report: options.report ?? "pie",
+    report: options.report ?? "delta",
     groupBy: options.groupBy ?? "symbol",
     categoryDimension: options.category ?? "industry",
     currency: options.currency ?? "USD",
@@ -68,7 +68,7 @@ function toCamelCase(value) {
 
 function usage() {
   console.error("Usage:");
-  console.error("  node src/cli.mjs demo [--report pie|growth] [--group-by symbol|category] [--category industry] [--currency USD|CAD]");
+  console.error("  node src/cli.mjs demo [--report delta|pnl|growth] [--group-by symbol|category] [--category industry|risk_factor] [--currency USD|CAD]");
   console.error("  node src/cli.mjs accounts");
 }
 

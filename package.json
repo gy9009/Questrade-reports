@@ -8,11 +8,15 @@
     "qtr": "./src/cli.mjs"
   },
   "scripts": {
-    "demo": "node ./src/cli.mjs demo --report pie --group-by category --category industry --currency USD",
+    "demo": "node ./src/cli.mjs demo --report delta --group-by category --category industry --currency USD",
+    "seed:demo": "node ./src/seedDemoDatabase.mjs",
     "web": "node ./src/webServer.mjs",
     "test": "node --test"
   },
   "engines": {
     "node": ">=20"
+  },
+  "dependencies": {
+    "echarts": "^6.0.0"
   }
 }
